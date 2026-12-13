@@ -76,12 +76,34 @@ impl App {
             });
         });
         status_line(ui, feed.error.as_deref(), feed.from_cache && feed.loading);
+        // Your own lists get a "search in this list" box. (Not the stream,
+        // which never ends.)
+        let searchable = title.is_some() && kind != FeedKind::Stream;
+        if searchable && !feed.rows.is_empty() {
+            let hint = format!("Search in {}…", title.unwrap_or_default());
+            if let Some(f) = self.feeds.get_mut(&kind) {
+                ui.add_space(4.0);
+                filter_box(ui, &mut f.filter, &hint);
+            }
+        }
+        let feed = &self.feeds[&kind];
+        let words = if searchable { super::library::filter_words(&feed.filter) } else { Vec::new() };
+        // Searching needs the whole list: keep loading pages.
+        if !words.is_empty() && feed.next.is_some() && !feed.loading && feed.error.is_none() {
+            self.load_feed(kind, false);
+        }
+        let feed = &self.feeds[&kind];
+        // Which rows are shown, when searching.
+        let shown: Option<Vec<usize>> = (!words.is_empty())
+            .then(|| feed.rows.iter().enumerate().filter(|(_, r)| r.matches(&words)).map(|(i, _)| i).collect());
         ui.add_space(6.0);
 
         if feed.rows.is_empty() {
             if !feed.loading && feed.error.is_none() {
                 ui.label(RichText::new(empty).color(muted()));
             }
+        } else if shown.as_ref().is_some_and(Vec::is_empty) {
+            no_matches(ui, feed.loading || feed.next.is_some());
         } else {
             let cx = RowCtx { art: &self.art, liked: &self.liked, current: self.queue.current_id(), local_list: false };
             let mut open: Option<Arc<Playlist>> = None;
@@ -89,16 +111,18 @@ impl App {
             let mut action: Option<(usize, TrackAction)> = None;
             let mut more = false;
             ui.spacing_mut().item_spacing.y = 2.0;
+            let count = shown.as_ref().map_or(feed.rows.len(), Vec::len);
             egui::ScrollArea::vertical().id_salt(kind).auto_shrink(false).show_rows(
                 ui,
                 rows::row_height(),
-                feed.rows.len(),
+                count,
                 |ui, range| {
-                    for (i, row) in feed.rows[range.clone()].iter().enumerate() {
-                        match row {
+                    for n in range.clone() {
+                        let i = shown.as_ref().map_or(n, |s| s[n]);
+                        match &feed.rows[i] {
                             Row::Track { track, note } => {
                                 if let Some(a) = rows::track_row(ui, &cx, track, note.as_deref()) {
-                                    action = Some((range.start + i, a));
+                                    action = Some((i, a));
                                 }
                             }
                             Row::Playlist { playlist, note } => {
@@ -118,10 +142,10 @@ impl App {
                             }
                         }
                     }
-                    if range.end == feed.rows.len() && feed.loading {
+                    if range.end == count && feed.loading {
                         ui.horizontal(|ui| ui.spinner());
                     }
-                    more = feed.wants_more(range.end);
+                    more = shown.is_none() && feed.wants_more(range.end);
                 },
             );
             #[cfg(debug_assertions)]
@@ -132,15 +156,20 @@ impl App {
                 if let Row::Track { track, .. } = &feed.rows[clicked] {
                     let track = track.clone();
                     if a == TrackAction::Play {
-                        // Queue every track in the list, starting at the clicked one.
-                        let start = feed.rows[..clicked].iter().filter(|r| matches!(r, Row::Track { .. })).count();
-                        let items = feed
-                            .rows
-                            .iter()
-                            .filter_map(|r| match r {
-                                Row::Track { track, .. } => Some(QueueItem { id: track.id, track: Some(track.clone()) }),
+                        // Queue every track in the list (or every match, when
+                        // searching), starting at the clicked one.
+                        let listed: Vec<usize> = shown.unwrap_or_else(|| (0..feed.rows.len()).collect());
+                        let tracks: Vec<(usize, &Arc<Track>)> = listed
+                            .into_iter()
+                            .filter_map(|i| match &feed.rows[i] {
+                                Row::Track { track, .. } => Some((i, track)),
                                 _ => None,
                             })
+                            .collect();
+                        let start = tracks.iter().filter(|(i, _)| *i < clicked).count();
+                        let items = tracks
+                            .into_iter()
+                            .map(|(_, t)| QueueItem { id: t.id, track: Some(t.clone()) })
                             .collect();
                         self.play_list(items, start);
                     } else {
@@ -203,37 +232,77 @@ impl App {
         if view.loading {
             ui.spinner();
         }
+        if !view.entries.is_empty() {
+            let kind = if p.id >= 1 << 63 { "mix" } else if p.is_album { "album" } else { "playlist" };
+            filter_box(ui, &mut view.filter, &format!("Search in this {kind}…"));
+            ui.add_space(4.0);
+        }
+        let words = super::library::filter_words(&view.filter);
+        // Which entries are shown, when searching (tracks not loaded yet
+        // can't match until they are).
+        let shown: Option<Vec<usize>> = (!words.is_empty()).then(|| {
+            view.entries
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| matches!(e, Entry::Loaded(t) if super::library::track_matches(&words, t)))
+                .map(|(i, _)| i)
+                .collect()
+        });
 
         let cx = RowCtx { art: &art, liked: &self.liked, current, local_list: false };
         let mut visible = 0..0;
         let mut action: Option<(usize, TrackAction)> = None;
         ui.spacing_mut().item_spacing.y = 2.0;
-        egui::ScrollArea::vertical()
-            .id_salt(("playlist", p.id))
-            .auto_shrink(false)
-            .show_rows(ui, rows::row_height(), view.entries.len(), |ui, range| {
-                for (i, entry) in view.entries[range.clone()].iter().enumerate() {
-                    match entry {
-                        Entry::Loaded(t) => {
-                            if let Some(a) = rows::track_row(ui, &cx, t, None) {
-                                action = Some((range.start + i, a));
+        if shown.as_ref().is_some_and(Vec::is_empty) {
+            no_matches(ui, view.has_pending());
+        } else {
+            let count = shown.as_ref().map_or(view.entries.len(), Vec::len);
+            egui::ScrollArea::vertical()
+                .id_salt(("playlist", p.id))
+                .auto_shrink(false)
+                .show_rows(ui, rows::row_height(), count, |ui, range| {
+                    for n in range.clone() {
+                        let i = shown.as_ref().map_or(n, |s| s[n]);
+                        match &view.entries[i] {
+                            Entry::Loaded(t) => {
+                                if let Some(a) = rows::track_row(ui, &cx, t, None) {
+                                    action = Some((i, a));
+                                }
                             }
+                            Entry::Pending(_) => rows::pending_row(ui, "Loading..."),
+                            Entry::Missing => rows::pending_row(ui, "Track unavailable"),
                         }
-                        Entry::Pending(_) => rows::pending_row(ui, "Loading..."),
-                        Entry::Missing => rows::pending_row(ui, "Track unavailable"),
                     }
-                }
-                visible = range;
-            });
+                    if shown.is_some() && range.end == count && view.has_pending() {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(RichText::new("Looking through the rest…").color(muted()));
+                        });
+                    }
+                    visible = range;
+                });
+        }
 
         let playlist_id = p.id;
-        let missing = view.take_missing(visible);
+        let missing = if shown.is_some() { view.take_all_missing() } else { view.take_missing(visible) };
         // Queue the whole playlist; tracks not fetched yet are filled in when they come up.
         let to_do = action.and_then(|(clicked, a)| {
             let Entry::Loaded(track) = &view.entries[clicked] else { return None };
             let track = track.clone();
             if a != TrackAction::Play {
                 return Some((a, track, Vec::new(), 0));
+            }
+            // Searching: queue the matches only.
+            if let Some(shown) = &shown {
+                let start = shown.iter().filter(|i| **i < clicked).count();
+                let items = shown
+                    .iter()
+                    .filter_map(|i| match &view.entries[*i] {
+                        Entry::Loaded(t) => Some(QueueItem { id: t.id, track: Some(t.clone()) }),
+                        _ => None,
+                    })
+                    .collect();
+                return Some((a, track, items, start));
             }
             let start = view.entries[..clicked].iter().filter(|e| !matches!(e, Entry::Missing)).count();
             let items = view
@@ -554,6 +623,31 @@ fn dev_actions(
 }
 
 /// "instagram" -> "Instagram".
+/// The "search in this list" box, with a clear button. Esc clears it too.
+fn filter_box(ui: &mut egui::Ui, text: &mut String, hint: &str) {
+    ui.horizontal(|ui| {
+        let r = ui.add(egui::TextEdit::singleline(text).hint_text(hint).desired_width(260.0));
+        if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            text.clear();
+        }
+        if !text.is_empty() && ui.small_button("✕").on_hover_text("Clear the search").clicked() {
+            text.clear();
+        }
+    });
+}
+
+/// Nothing in the list matches the search (yet, if more is still loading).
+fn no_matches(ui: &mut egui::Ui, still_loading: bool) {
+    ui.horizontal(|ui| {
+        if still_loading {
+            ui.spinner();
+            ui.label(RichText::new("Looking through the whole list…").color(muted()));
+        } else {
+            ui.label(RichText::new("Nothing matches.").color(muted()));
+        }
+    });
+}
+
 fn capitalise(s: &str) -> String {
     let mut c = s.chars();
     c.next().map_or(String::new(), |f| f.to_uppercase().chain(c).collect())

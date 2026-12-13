@@ -154,6 +154,32 @@ pub enum Row {
     User(Arc<User>),
 }
 
+/// The words typed into a "search in this list" box, lower-cased.
+pub fn filter_words(filter: &str) -> Vec<String> {
+    filter.split_whitespace().map(str::to_lowercase).collect()
+}
+
+/// Every word appears somewhere in the fields (any order, any case).
+fn all_words_in(words: &[String], fields: &[&str]) -> bool {
+    let fields: Vec<String> = fields.iter().map(|f| f.to_lowercase()).collect();
+    words.iter().all(|w| fields.iter().any(|f| f.contains(w.as_str())))
+}
+
+/// A track matches on its title or artist.
+pub fn track_matches(words: &[String], t: &Track) -> bool {
+    all_words_in(words, &[&t.title, &t.user.username])
+}
+
+impl Row {
+    pub fn matches(&self, words: &[String]) -> bool {
+        match self {
+            Row::Track { track, .. } => track_matches(words, track),
+            Row::Playlist { playlist, .. } => all_words_in(words, &[&playlist.title, &playlist.user.username]),
+            Row::User(u) => all_words_in(words, &[&u.username, u.full_name.as_deref().unwrap_or("")]),
+        }
+    }
+}
+
 /// One page converted to rows.
 pub struct RowPage {
     pub rows: Vec<Row>,
@@ -171,6 +197,8 @@ pub struct Feed {
     pub started: bool,
     /// Bumped on refresh so late responses from an older load are ignored.
     pub generation: u32,
+    /// The "search in this list" box.
+    pub filter: String,
 }
 
 impl Feed {
@@ -326,11 +354,24 @@ pub struct PlaylistView {
     requested: HashSet<u64>,
     /// After a failed batch, wait before asking again.
     retry_at: Option<Instant>,
+    /// Batches asked for and not answered yet.
+    in_flight: usize,
+    /// The "search in this list" box.
+    pub filter: String,
 }
 
 impl PlaylistView {
     pub fn new(playlist: Arc<Playlist>) -> Self {
-        Self { playlist, entries: Vec::new(), loading: true, error: None, requested: HashSet::new(), retry_at: None }
+        Self {
+            playlist,
+            entries: Vec::new(),
+            loading: true,
+            error: None,
+            requested: HashSet::new(),
+            retry_at: None,
+            in_flight: 0,
+            filter: String::new(),
+        }
     }
 
     /// A mix: the header and track ids are already known, tracks are
@@ -374,11 +415,42 @@ impl PlaylistView {
                 _ => None,
             })
             .collect();
+        self.ask(ids)
+    }
+
+    /// While searching the list, every track is needed: the next couple of
+    /// batches, once the previous ones have come back (so a long playlist
+    /// isn't asked for all at once).
+    pub fn take_all_missing(&mut self) -> Vec<Vec<u64>> {
+        if self.in_flight > 0 || self.retry_at.is_some_and(|t| Instant::now() < t) {
+            return Vec::new();
+        }
+        let ids: Vec<u64> = self
+            .entries
+            .iter()
+            .filter_map(|e| match e {
+                Entry::Pending(id) if !self.requested.contains(id) => Some(*id),
+                _ => None,
+            })
+            .take(crate::api::IDS_PER_REQUEST * 2)
+            .collect();
+        self.ask(ids)
+    }
+
+    /// True while some tracks are still to be fetched.
+    pub fn has_pending(&self) -> bool {
+        self.entries.iter().any(|e| matches!(e, Entry::Pending(_)))
+    }
+
+    fn ask(&mut self, ids: Vec<u64>) -> Vec<Vec<u64>> {
         self.requested.extend(&ids);
-        ids.chunks(crate::api::IDS_PER_REQUEST).map(<[u64]>::to_vec).collect()
+        let batches: Vec<Vec<u64>> = ids.chunks(crate::api::IDS_PER_REQUEST).map(<[u64]>::to_vec).collect();
+        self.in_flight += batches.len();
+        batches
     }
 
     pub fn apply_tracks(&mut self, asked: &[u64], result: Result<HashMap<u64, Track>, ApiError>) {
+        self.in_flight = self.in_flight.saturating_sub(1);
         match result {
             Ok(mut found) => {
                 for e in &mut self.entries {
@@ -399,5 +471,25 @@ impl PlaylistView {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn track(title: &str, artist: &str) -> Track {
+        serde_json::from_str(&format!(r#"{{"id":1,"title":"{title}","user":{{"username":"{artist}"}}}}"#)).unwrap()
+    }
+
+    #[test]
+    fn search_in_list_matches_title_and_artist_words() {
+        let t = track("Midnight Drive (VIP)", "Some Artist");
+        let m = |q: &str| track_matches(&filter_words(q), &t);
+        assert!(m("midnight"));
+        assert!(m("DRIVE vip"));
+        assert!(m("artist midnight"), "words can come from title and artist");
+        assert!(!m("midnight sunrise"), "every word has to match");
+        assert!(m(""), "an empty search matches everything");
     }
 }
