@@ -328,6 +328,8 @@ impl SystemPlaylist {
 
     /// As a playlist header (title, artwork, link back to SoundCloud).
     pub fn as_playlist(&self) -> Playlist {
+        // Cumulus's own mixes (built from your listening on this computer).
+        let ours = self.urn.starts_with("cumulus:");
         Playlist {
             id: self.local_id(),
             title: self.title.clone(),
@@ -335,8 +337,8 @@ impl SystemPlaylist {
             artwork_url: self.artwork().map(str::to_string),
             user: MiniUser {
                 id: 0,
-                username: "SoundCloud".into(),
-                permalink_url: "https://soundcloud.com/discover".into(),
+                username: if ours { "Cumulus" } else { "SoundCloud" }.into(),
+                permalink_url: if ours { String::new() } else { "https://soundcloud.com/discover".into() },
                 avatar_url: None,
             },
             track_count: self.tracks.len() as u32,

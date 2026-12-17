@@ -82,6 +82,11 @@ enum Msg {
     /// Full details for queued tracks that were only known by id.
     QueueTracks(Vec<Arc<Track>>),
     Liked(Result<HashSet<u64>, ApiError>),
+    Followed(Result<HashSet<u64>, ApiError>),
+    /// Your SoundCloud play history, to start the listening log off.
+    ImportListens(Vec<(Track, u64)>),
+    /// Cumulus's Daily / Weekly / Monthly mixes: (key, period, track ids).
+    OwnMixes(Vec<(String, u64, Vec<u64>)>),
     Desktop(DesktopEvent),
     Home { cached: bool, result: Result<Vec<Selection>, ApiError> },
     History(Result<Vec<Arc<Track>>, ApiError>),
@@ -316,6 +321,14 @@ pub struct App {
     paste: String,
 
     liked: HashSet<u64>,
+    /// People you follow (for the "follow?" hint).
+    followed: HashSet<u64>,
+    /// What you've listened to in Cumulus (this computer only).
+    listens: crate::listens::Listens,
+    /// Show the like / follow hints.
+    suggestions: bool,
+    /// Open soundcloud.com pages in your browser instead of a Cumulus window.
+    soundcloud_in_browser: bool,
     /// Set after sending the user to soundcloud.com to like / add to a
     /// playlist: re-read their library when this window is focused again.
     recheck_on_focus: Option<rows::TrackAction>,
@@ -553,6 +566,10 @@ impl App {
             paste_open: false,
             paste: String::new(),
             liked: HashSet::new(),
+            followed: HashSet::new(),
+            listens: crate::listens::Listens::load(),
+            suggestions: config.suggestions,
+            soundcloud_in_browser: config.soundcloud_in_browser,
             recheck_on_focus: None,
             was_focused: true,
             renewing: false,
@@ -763,7 +780,13 @@ impl App {
 
     /// Which tracks the user has liked (for the hearts).
     fn load_liked(&self) {
-        self.spawn(move |api, send| send(Msg::Liked(api.liked_ids())));
+        let me = self.me;
+        self.spawn(move |api, send| {
+            send(Msg::Liked(api.liked_ids()));
+            if me != 0 {
+                send(Msg::Followed(api.followed_ids(me)));
+            }
+        });
     }
 
     /// Back from soundcloud.com: pick up likes / playlist changes made there.
@@ -1132,6 +1155,17 @@ impl App {
             Msg::Liked(Ok(ids)) => self.liked = ids,
             // Hearts just stay empty; everything else still works.
             Msg::Liked(Err(_)) => {}
+            Msg::Followed(Ok(ids)) => self.followed = ids,
+            // No "follow?" hints, rather than wrong ones.
+            Msg::Followed(Err(_)) => self.followed.clear(),
+            Msg::OwnMixes(built) => self.own_mixes_built(built),
+            Msg::ImportListens(history) => {
+                if !self.listens.imported {
+                    self.listens.import(history);
+                    self.listens.save();
+                    self.refresh_own_mixes();
+                }
+            }
             Msg::Player(player::Event::Failed { id, reason, upcoming }) => {
                 let title = self.queue_title(id);
                 let drm = reason == player::DRM_REASON;
@@ -1380,6 +1414,19 @@ impl App {
         }
     }
 
+    /// "Hints" button in the sidebar: turns the like / follow hints on or off.
+    fn hints_button(&mut self, ui: &mut egui::Ui) {
+        let label = if self.suggestions { "♡ Hints: on" } else { "♡ Hints: off" };
+        let tip = "Quiet hints in the player bar: a ♡ with \"3×\" on songs you keep replaying, and \"+ follow\" \
+                   on artists you play a lot. Click to turn them on or off.";
+        if ui.button(RichText::new(label).small()).on_hover_text(tip).clicked() {
+            self.suggestions = !self.suggestions;
+            let mut c = Config::load();
+            c.suggestions = self.suggestions;
+            c.save();
+        }
+    }
+
     /// "Crossfade" button in the sidebar: a 0-12 s slider (0 = off).
     fn crossfade_menu(&mut self, ui: &mut egui::Ui) {
         let label = if self.crossfade > 0.0 {
@@ -1618,11 +1665,9 @@ impl App {
     /// Counts how long the current track has really been heard and scrobbles
     /// it once that's enough (half, or 4 minutes).
     fn track_listening(&mut self) {
-        let Some(tx) = self.scrobbler.clone() else { return };
         let Some(track) = self.queue.current().and_then(|i| i.track.clone()) else { return };
-        if track.local_path.is_some() && !self.scrobble_local {
-            return;
-        }
+        // Scrobbling (if connected); your own files only if you said so.
+        let tx = self.scrobbler.clone().filter(|_| track.local_path.is_none() || self.scrobble_local);
         let pos = self.player.now().filter(|(id, _)| *id == track.id).map(|(_, p)| p);
         let make_play = || {
             let (artist, title) = crate::scrobble::split_title(&track.user.username, &track.title);
@@ -1633,7 +1678,7 @@ impl App {
             _ => {
                 // A new track: announce "now playing".
                 self.listening = Some((track.id, crate::scrobble::now(), 0.0, pos.unwrap_or(0.0), false));
-                if pos.is_some() {
+                if let (Some(tx), Some(_)) = (&tx, pos) {
                     let _ = tx.send(crate::scrobble::Job::NowPlaying(make_play()));
                 }
             }
@@ -1649,9 +1694,17 @@ impl App {
         }
         if !*sent && crate::scrobble::heard_enough(*heard, track.duration / 1000) {
             *sent = true;
-            let mut play = make_play();
-            play.started = *started;
-            let _ = tx.send(crate::scrobble::Job::Scrobble(play));
+            let started = *started;
+            if let Some(tx) = &tx {
+                let mut play = make_play();
+                play.started = started;
+                let _ = tx.send(crate::scrobble::Job::Scrobble(play));
+            }
+            // Your own listening history (SoundCloud tracks only).
+            if track.local_path.is_none() {
+                self.listens.add(&track, crate::listens::now());
+                self.listens.save();
+            }
         }
     }
 
@@ -1953,6 +2006,7 @@ impl App {
                         }
                     }
                     ui.add_space(4.0);
+                    self.hints_button(ui);
                     self.crossfade_menu(ui);
                     if let Some((base, accent)) = theme::appearance_menu(ui) {
                         theme::set(ui.ctx(), base, accent);
@@ -2021,6 +2075,10 @@ impl eframe::App for App {
         self.sync_playback();
         self.update_obs();
         self.track_listening();
+        // Keep counting what you listen to while the window is hidden.
+        if !self.player.is_paused() && self.player.now().is_some() {
+            ctx.request_repaint_after(Duration::from_secs(1));
+        }
         self.skip_if_stuck(ctx);
         self.sleep_tick(ctx);
         self.along_tick();

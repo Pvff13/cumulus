@@ -521,10 +521,7 @@ impl App {
                 } else {
                     "use More → Add to playlist there"
                 };
-                self.info(format!("Opened “{title}” in a SoundCloud window: {what}, then close it"));
-                self.recheck_on_focus = Some(action);
-                let url = track.permalink_url.clone();
-                self.spawn(move |_, send| send(Msg::SoundCloudPageClosed(action, crate::auth::open_page(&url).err())));
+                self.open_on_soundcloud(&format!("“{title}”"), track.permalink_url.clone(), what, action);
             }
             TrackAction::PlayNext | TrackAction::AddToQueue => {
                 let was_empty = self.queue.is_empty();
@@ -588,6 +585,24 @@ impl App {
 
     /// Global shortcut target for "/".
     /// "/" or Ctrl+F: put the cursor in the search bar (any page).
+    /// Opens a soundcloud.com page for something only the website can do
+    /// (like, add to playlist, follow): in a Cumulus window signed in like the
+    /// sign-in window, or in your own browser if you chose that in Settings.
+    /// Your likes / playlists / follows are re-read when you come back.
+    pub(super) fn open_on_soundcloud(&mut self, name: &str, url: String, what: &str, action: TrackAction) {
+        if url.is_empty() {
+            return;
+        }
+        self.recheck_on_focus = Some(action);
+        if self.soundcloud_in_browser {
+            self.info(format!("Opened {name} in your browser: {what}. Cumulus picks it up when you come back."));
+            self.ctx.open_url(egui::OpenUrl::new_tab(url));
+        } else {
+            self.info(format!("Opened {name} in a SoundCloud window: {what}, then close it"));
+            self.spawn(move |_, send| send(Msg::SoundCloudPageClosed(action, crate::auth::open_page(&url).err())));
+        }
+    }
+
     pub(super) fn focus_search(&mut self) {
         self.focus_search = true;
     }

@@ -119,7 +119,8 @@ pub struct RowCtx<'a> {
 pub enum TrackAction {
     Play,
     /// Liking needs SoundCloud's own site (it puts writes behind a browser
-    /// check), so these open the track page in a SoundCloud window.
+    /// check), so these open the track page on soundcloud.com (a Cumulus
+    /// window, or your browser if chosen in Settings).
     LikeOnSoundCloud,
     AddToPlaylistOnSoundCloud,
     PlayNext,
@@ -335,9 +336,9 @@ pub fn track_menu(ui: &mut egui::Ui, track: &Track, liked: bool, in_local_list: 
 /// ♥ (liked) / ♡. Clicking opens the track on SoundCloud to (un)like it there.
 pub fn heart(ui: &mut egui::Ui, liked: bool) -> Response {
     let (glyph, color, tip) = if liked {
-        ("♥", accent(), "Liked. Opens a SoundCloud window to unlike")
+        ("♥", accent(), "Liked. Opens it on SoundCloud to unlike")
     } else {
-        ("♡", muted(), "Opens a SoundCloud window to like")
+        ("♡", muted(), "Opens it on SoundCloud to like")
     };
     ui.add(egui::Label::new(RichText::new(glyph).color(color).size(16.0)).sense(Sense::click()))
         .on_hover_cursor(CursorIcon::PointingHand)

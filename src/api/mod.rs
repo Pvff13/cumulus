@@ -174,6 +174,18 @@ impl Api {
         Ok(ids)
     }
 
+    /// The people `me` follows.
+    pub fn followed_ids(&self, me: u64) -> Result<HashSet<u64>, ApiError> {
+        let mut ids = HashSet::new();
+        let mut url = Some(format!("/users/{me}/followings/ids?limit=5000&linked_partitioning=1"));
+        while let Some(u) = url {
+            let page: Page<u64> = self.get(&u)?;
+            ids.extend(page.collection);
+            url = page.next_href;
+        }
+        Ok(ids)
+    }
+
     /// Full track objects for up to `IDS_PER_REQUEST` ids. Tracks that no
     /// longer exist are simply missing from the result.
     pub fn tracks(&self, ids: &[u64]) -> Result<HashMap<u64, Track>, ApiError> {

@@ -30,6 +30,56 @@ pub struct HomeState {
     pub error: Option<String>,
     pub started: bool,
     pub from_cache: bool,
+    /// Cumulus's own mixes, from your listening in Cumulus.
+    pub own: Vec<SystemPlaylist>,
+    /// The Daily / Weekly / Monthly mixes: key -> (period, track ids).
+    pub periodic: std::collections::HashMap<String, (u64, Vec<u64>)>,
+    /// A background build of the periodic mixes is running.
+    pub building: bool,
+}
+
+/// A Cumulus mix with this name, built from these songs.
+fn own_mix(key: &str, title: &str, about: &str, ids: Vec<u64>, artwork: Option<String>) -> SystemPlaylist {
+    SystemPlaylist {
+        urn: format!("cumulus:mix:{key}"),
+        title: title.into(),
+        short_description: Some(about.into()),
+        description: None,
+        artwork_url: artwork,
+        calculated_artwork_url: None,
+        permalink_url: String::new(),
+        tracks: ids.into_iter().map(|id| crate::api::models::PlaylistEntry::Stub { id }).collect(),
+    }
+}
+
+/// Mixes need a few songs to be worth showing.
+const MIN_MIX: usize = 5;
+
+fn mixes_file() -> std::path::PathBuf {
+    crate::paths::data_dir().join("own-mixes.json")
+}
+
+/// The mixes that are rebuilt every day, week and month: (key, title, about,
+/// listening window in days for picking seed songs, seed songs, length).
+const PERIODIC: [(&str, &str, &str, u64, usize, usize); 3] = [
+    ("daily", "Cumulus Daily", "Like what you've played the last few days, new every day", 3, 4, 40),
+    ("weekly", "Cumulus Weekly", "From your week's listening, new every Monday", 7, 5, 50),
+    ("monthly", "Cumulus Monthly", "From your month's listening, new on the 1st", 30, 6, 60),
+];
+
+/// Which day / week / month it is, as a number that changes when the mix
+/// should be rebuilt.
+fn period(key: &str) -> u64 {
+    let day = crate::listens::today();
+    match key {
+        // 1970-01-01 was a Thursday: +3 makes weeks start on Monday.
+        "weekly" => (day + 3) / 7,
+        "monthly" => {
+            let (y, m) = crate::listens::year_month(day);
+            y * 12 + m
+        }
+        _ => day,
+    }
 }
 
 enum HomeAction {
@@ -139,7 +189,160 @@ fn parse(body: &str) -> Result<Vec<Selection>, ApiError> {
 }
 
 impl App {
+    /// Rebuilds Cumulus's own mixes: Daily / Weekly / Monthly (similar
+    /// songs, built in the background when a new day, week or month starts)
+    /// and On Repeat / Rediscover (straight from your listening).
+    pub(super) fn refresh_own_mixes(&mut self) {
+        let now = crate::listens::now();
+        let art = |ids: &[u64]| ids.iter().find_map(|id| self.listens.tracks.get(id).and_then(|p| p.artwork.clone()));
+        if self.home.periodic.is_empty() {
+            if let Some(saved) = std::fs::read_to_string(mixes_file()).ok().and_then(|t| serde_json::from_str(&t).ok()) {
+                self.home.periodic = saved;
+            }
+        }
+        let mut own = Vec::new();
+        let mut stale = Vec::new();
+        for (key, title, about, ..) in PERIODIC {
+            match self.home.periodic.get(key) {
+                Some((p, ids)) if *p == period(key) => {
+                    if ids.len() >= MIN_MIX {
+                        own.push(own_mix(key, title, about, ids.clone(), art(ids)));
+                    }
+                }
+                _ => stale.push(key),
+            }
+        }
+        let repeat = self.listens.on_repeat(now);
+        if repeat.len() >= MIN_MIX {
+            let a = art(&repeat);
+            own.push(own_mix("on-repeat", "On Repeat", "What you've played most this month", repeat, a));
+        }
+        let old = self.listens.rediscover(now);
+        if old.len() >= MIN_MIX {
+            let a = art(&old);
+            own.push(own_mix("rediscover", "Rediscover", "Old favourites you haven't played in a while", old, a));
+        }
+        self.home.own = own;
+        if !stale.is_empty() && !self.home.building {
+            self.build_periodic(&stale);
+        }
+    }
+
+    /// Builds the given periodic mixes from related tracks of your most played
+    /// songs in each one's window. Each mix avoids the others' songs and what
+    /// you played in the last two days.
+    fn build_periodic(&mut self, keys: &[&str]) {
+        let now = crate::listens::now();
+        let recent: std::collections::HashSet<u64> =
+            self.listens.tracks.keys().copied().filter(|id| self.listens.played_within(*id, now, 2 * 86_400)).collect();
+        let favourites = self.listens.on_repeat(now);
+        // What each mix to build needs: (key, period, seeds, length).
+        let jobs: Vec<(String, u64, Vec<u64>, usize)> = PERIODIC
+            .iter()
+            .filter(|(k, ..)| keys.contains(k))
+            .map(|(k, _, _, days, seeds, len)| {
+                let mut s = self.listens.seeds(now, *seeds, days * 86_400);
+                if s.is_empty() {
+                    s = self.listens.seeds(now, *seeds, 60 * 86_400); // quiet spell: look further back
+                }
+                (k.to_string(), period(k), s, *len)
+            })
+            .filter(|(.., s, _)| !s.is_empty())
+            .collect();
+        if jobs.is_empty() {
+            return;
+        }
+        // Songs already in the mixes being kept.
+        let mut taken: std::collections::HashSet<u64> = self
+            .home
+            .periodic
+            .iter()
+            .filter(|(k, _)| !keys.contains(&k.as_str()))
+            .flat_map(|(_, (_, ids))| ids.iter().copied())
+            .collect();
+        self.home.building = true;
+        self.spawn(move |api, send| {
+            let mut built = Vec::new();
+            let mut related_of = std::collections::HashMap::new();
+            for (key, period, seeds, len) in jobs {
+                let mut lists: Vec<Vec<u64>> = Vec::new();
+                for seed in &seeds {
+                    if !related_of.contains_key(seed) {
+                        let ids: Vec<u64> = api
+                            .related(*seed)
+                            .map(|r| {
+                                r.into_iter()
+                                    .filter(|t| t.availability() == crate::api::models::Availability::Playable)
+                                    .map(|t| t.id)
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        related_of.insert(*seed, ids);
+                    }
+                    lists.push(related_of[seed].clone());
+                }
+                // Take turns from each seed's related songs.
+                let mut ids = Vec::new();
+                for i in 0..30 {
+                    for l in &lists {
+                        if let Some(id) = l.get(i) {
+                            if ids.len() < len && !recent.contains(id) && taken.insert(*id) {
+                                ids.push(*id);
+                            }
+                        }
+                    }
+                }
+                crate::listens::shuffle(&mut ids, period);
+                // A few of your favourites in between.
+                let mut n = 0;
+                for id in favourites.iter().copied() {
+                    if n == 4 || ids.is_empty() {
+                        break;
+                    }
+                    if taken.insert(id) {
+                        n += 1;
+                        ids.insert((n * 8).min(ids.len()), id);
+                    }
+                }
+                built.push((key, period, ids));
+            }
+            send(Msg::OwnMixes(built));
+        });
+    }
+
+    pub(super) fn own_mixes_built(&mut self, built: Vec<(String, u64, Vec<u64>)>) {
+        self.home.building = false;
+        for (key, period, ids) in built {
+            self.home.periodic.insert(key, (period, ids));
+        }
+        if let Ok(text) = serde_json::to_string(&self.home.periodic) {
+            let _ = std::fs::write(mixes_file(), text);
+        }
+        self.refresh_own_mixes();
+    }
+
     pub(super) fn load_home(&mut self) {
+        self.refresh_own_mixes();
+        // Once: start the listening log off with your SoundCloud history.
+        if !self.listens.imported {
+            self.spawn(|api, send| {
+                #[derive(serde::Deserialize)]
+                struct Entry {
+                    played_at: u64,
+                    track: Option<Track>,
+                }
+                let mut out = Vec::new();
+                let mut url = Some("/me/play-history/tracks?limit=200&linked_partitioning=1".to_string());
+                // A few pages at most (SoundCloud keeps a limited history anyway).
+                for _ in 0..3 {
+                    let Some(u) = url.take() else { break };
+                    let Ok(page) = api.get::<ApiPage<Entry>>(&u) else { return };
+                    out.extend(page.collection.into_iter().filter_map(|e| e.track.map(|t| (t, e.played_at / 1000))));
+                    url = page.next_href;
+                }
+                send(Msg::ImportListens(out));
+            });
+        }
         let key = format!("home-{}", self.me);
         let show_saved = self.home.sections.is_empty();
         self.home.started = true;
@@ -206,6 +409,22 @@ impl App {
         // The mix the queue came from, and whether it's playing (not paused).
         let playing = self.playing_list.map(|id| (id, !self.player.is_paused() && self.player.now().is_some()));
         egui::ScrollArea::vertical().id_salt("home").auto_shrink(false).show(ui, |ui| {
+            if !self.home.own.is_empty() {
+                ui.label(RichText::new("Made in Cumulus").size(18.0).strong())
+                    .on_hover_text("Mixes from what you've played in Cumulus. Your listening is kept on this computer only.");
+                ui.add_space(4.0);
+                egui::ScrollArea::horizontal().id_salt("home-own").show(ui, |ui| {
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = 14.0;
+                        for m in &self.home.own {
+                            if let Some(a) = tile(ui, &self.art, &HomeItem::Mix(m.clone()), playing) {
+                                action = Some(a);
+                            }
+                        }
+                    });
+                });
+                ui.add_space(16.0);
+            }
             if !self.home.continue_items.is_empty() {
                 ui.label(RichText::new("Continue listening").size(18.0).strong());
                 ui.add_space(4.0);

@@ -26,6 +26,12 @@ impl App {
         });
         section(ui, "Integrations", "", |ui| self.integration_settings(ui));
         section(ui, "Hiding", "Tracks, artists and words you never want to see.", |ui| self.hiding_settings(ui));
+        section(
+            ui,
+            "Your listening",
+            "What you play in Cumulus is counted on this computer only (never sent anywhere). It powers the \"Made in Cumulus\" mixes on Home and the hints below.",
+            |ui| self.listening_settings(ui),
+        );
     }
 
     fn sidebar_settings(&mut self, ui: &mut egui::Ui) {
@@ -120,6 +126,19 @@ impl App {
     }
 
     fn system_settings(&mut self, ui: &mut egui::Ui) {
+        if ui
+            .checkbox(&mut self.soundcloud_in_browser, "Like, add to playlist and follow in my browser")
+            .on_hover_text(
+                "SoundCloud only lets you like, add to playlists and follow on its website. When on, those open \
+                 soundcloud.com in your own browser (where you may already be signed in) instead of a Cumulus window. \
+                 Cumulus re-reads your likes, playlists and follows when you come back.",
+            )
+            .changed()
+        {
+            let mut config = crate::config::Config::load();
+            config.soundcloud_in_browser = self.soundcloud_in_browser;
+            config.save();
+        }
         if self.desktop.can_hide_to_tray()
             && ui
                 .checkbox(&mut self.close_to_tray, "Closing the window keeps Cumulus playing in the tray")
@@ -357,6 +376,30 @@ impl App {
             c.scrobble_local = self.scrobble_local;
             c.save();
         }
+    }
+
+    fn listening_settings(&mut self, ui: &mut egui::Ui) {
+        if ui
+            .checkbox(&mut self.suggestions, "Suggest liking songs I replay and following artists I play a lot")
+            .on_hover_text("A soft heart with \"3×\" next to a song you've played 3 times, and a small \"+ follow\" after an artist you've played 8 times in two weeks. Right-click either to stop it for that song or artist.")
+            .changed()
+        {
+            let mut c = crate::config::Config::load();
+            c.suggestions = self.suggestions;
+            c.save();
+        }
+        let songs = self.listens.tracks.len();
+        let plays: usize = self.listens.tracks.values().map(|p| p.times.len()).sum();
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("{plays} listens of {songs} songs counted so far.")).color(muted()));
+            if songs > 0 && ui.small_button("Forget it").on_hover_text("Clears your Cumulus listening history (and the mixes made from it)").clicked() {
+                self.listens = crate::listens::Listens::default();
+                self.listens.save();
+                let _ = std::fs::remove_file(crate::paths::data_dir().join("own-mixes.json"));
+                self.home.periodic.clear();
+                self.refresh_own_mixes();
+            }
+        });
     }
 
     fn hiding_settings(&mut self, ui: &mut egui::Ui) {

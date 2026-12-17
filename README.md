@@ -259,6 +259,34 @@ they stay readable.
   Related artists, and About (bio and social links).
 - **Hiding:** right-click a track → **Not interested** or **Block artist**,
   or add keywords in Settings. They're hidden everywhere, including autoplay.
+- **Search inside a list:** playlists, albums, mixes and your library pages
+  have a **Search in…** box that filters by title or artist.
+
+## Made in Cumulus
+
+Cumulus counts what you listen to (a song counts once you've heard half of
+it or four minutes), **on your computer only**: `listens.json` next to your
+settings, never sent anywhere. The first time, it starts off from your
+SoundCloud listening history. Settings → **Your listening** shows the count
+and can forget it.
+
+- **Mixes** on Home, in a **Made in Cumulus** row: **Cumulus Daily** (new
+  every day), **Cumulus Weekly** (new every Monday) and **Cumulus Monthly**
+  (new on the 1st), each built from songs similar to your most played of the
+  last 3 / 7 / 30 days, with a few favourites mixed in and no songs shared
+  between them. **On Repeat** (most played this month) and **Rediscover**
+  (old favourites) appear once there's enough listening.
+- **Hints:** a song you've played 3 times and haven't liked gets a soft ♡
+  with "3×" in the player bar; an artist you've played 8 times in two weeks
+  and don't follow gets a small "+ follow". Clicking opens SoundCloud's page
+  to do it (likes and follows shape your SoundCloud mixes). Right-click a
+  hint to stop it for that song or artist; **♡ Hints** in the sidebar turns
+  them all on or off.
+
+Why not just tell SoundCloud what you play? It was tried: SoundCloud accepts
+listening reports from outside its own website but quietly ignores them, and
+making them count would mean getting past its bot check, which Cumulus
+doesn't do.
 
 ## Local files
 
@@ -314,6 +342,10 @@ WAV, AIFF, OGG Vorbis and ALAC.
   window (signed in, like the sign-in window); click Like or More → Add to
   playlist there, then close it. Cumulus then re-reads your likes (and
   refreshes the Likes or Playlists list).
+
+  Prefer your own browser (where you may already be signed in)? Settings →
+  System → **Like, add to playlist and follow in my browser**. Cumulus
+  re-reads your likes, playlists and follows when you switch back to it.
 
   Why: SoundCloud puts every account change behind a DataDome bot check
   (tested: liking returned a CAPTCHA challenge). Cumulus doesn't try to get

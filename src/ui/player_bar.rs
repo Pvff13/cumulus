@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Align, Key, Layout, Modifiers, RichText, Sense, vec2};
+use eframe::egui::{self, Align, CursorIcon, Key, Layout, Modifiers, RichText, Sense, Stroke, vec2};
 
 use super::queue::Repeat;
 use super::rows::{self, format_duration, link_label};
@@ -429,6 +429,25 @@ impl App {
 
         let mut like = None;
         let mut open_track = None;
+        let mut hint = None;
+        // The quiet "like it?" / "follow?" hints for what's playing.
+        let (like_hint, follow_hint) = match item.track.as_deref().filter(|_| self.suggestions) {
+            Some(t) => (
+                self.listens.suggest_like(t.id, self.liked.contains(&t.id)),
+                self.listens.suggest_follow(t.user.id, self.followed.contains(&t.user.id), crate::listens::now()),
+            ),
+            None => (None, None),
+        };
+        // Debug builds: CUMULUS_DEV_NUDGE=1 shows the hints without the play
+        // counts, to preview them (still not on liked songs / followed artists).
+        #[cfg(debug_assertions)]
+        let (like_hint, follow_hint) = match item.track.as_deref() {
+            Some(t) if self.suggestions && std::env::var_os("CUMULUS_DEV_NUDGE").is_some() => (
+                like_hint.or((!self.liked.contains(&t.id)).then_some(3)),
+                follow_hint.or((!self.followed.contains(&t.user.id)).then_some(9)),
+            ),
+            _ => (like_hint, follow_hint),
+        };
         let full = ui.available_width();
         let side = (full * 0.28).clamp(180.0, 340.0);
         ui.horizontal(|ui| {
@@ -456,8 +475,30 @@ impl App {
                             }
                             ui.horizontal(|ui| {
                                 link_label(ui, &t.user.username, &t.user.permalink_url);
-                                if rows::heart(ui, self.liked.contains(&t.id)).clicked() {
+                                let heart = match like_hint {
+                                    Some(n) => like_nudge(ui, n),
+                                    None => rows::heart(ui, self.liked.contains(&t.id)),
+                                };
+                                if heart.clicked() {
                                     like = Some(t.clone());
+                                }
+                                if like_hint.is_some() {
+                                    heart.context_menu(|ui| {
+                                        if ui.button("Don't suggest liking this song").clicked() {
+                                            hint = Some(Hint::QuietTrack(t.id));
+                                        }
+                                    });
+                                }
+                                if let Some(n) = follow_hint {
+                                    let f = follow_nudge(ui, &t.user.username, n);
+                                    if f.clicked() {
+                                        hint = Some(Hint::Follow(t.user.username.clone(), t.user.permalink_url.clone()));
+                                    }
+                                    f.context_menu(|ui| {
+                                        if ui.button(format!("Don't suggest following {}", t.user.username)).clicked() {
+                                            hint = Some(Hint::QuietArtist(t.user.id));
+                                        }
+                                    });
                                 }
                             });
                         }
@@ -568,7 +609,63 @@ impl App {
         if let Some(track) = like {
             self.track_action(rows::TrackAction::LikeOnSoundCloud, track);
         }
+        match hint {
+            Some(Hint::QuietTrack(id)) => {
+                self.listens.quiet_tracks.insert(id);
+                self.listens.save();
+            }
+            Some(Hint::QuietArtist(id)) => {
+                self.listens.quiet_artists.insert(id);
+                self.listens.save();
+            }
+            Some(Hint::Follow(name, url)) => self.follow_on_soundcloud(&name, url),
+            None => {}
+        }
     }
+
+    /// Follow happens on soundcloud.com's own page (like liking does): open
+    /// the artist there; who you follow is re-read afterwards.
+    pub(super) fn follow_on_soundcloud(&mut self, name: &str, url: String) {
+        self.open_on_soundcloud(name, url, "click Follow there", rows::TrackAction::LikeOnSoundCloud);
+    }
+}
+
+enum Hint {
+    QuietTrack(u64),
+    QuietArtist(u64),
+    Follow(String, String),
+}
+
+/// The heart of a song you keep coming back to: a soft accent outline and a
+/// small "3×" instead of the plain grey one.
+fn like_nudge(ui: &mut egui::Ui, plays: usize) -> egui::Response {
+    let tip = format!(
+        "You've played this {plays} times in Cumulus. Like it on SoundCloud? \
+         Likes shape your SoundCloud mixes. (Right-click: don't suggest)"
+    );
+    let resp = ui
+        .add(egui::Label::new(RichText::new("♡").color(accent().gamma_multiply(0.75)).size(16.0)).sense(Sense::click()))
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text(&tip);
+    ui.add_space(-4.0);
+    ui.add(egui::Label::new(RichText::new(format!("{plays}×")).small().color(muted())).selectable(false))
+        .on_hover_text(tip);
+    resp
+}
+
+/// "+ follow" after the artist, in small grey text, for artists you play a lot.
+fn follow_nudge(ui: &mut egui::Ui, artist: &str, plays: usize) -> egui::Response {
+    let resp = ui
+        .add(egui::Label::new(RichText::new("+ follow").small().color(muted())).sense(Sense::click()).selectable(false))
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text(format!(
+            "You've played {artist} {plays} times in the last two weeks. Follow them on SoundCloud? \
+             Follows shape your SoundCloud mixes. (Right-click: don't suggest)"
+        ));
+    if resp.hovered() {
+        ui.painter().hline(resp.rect.x_range(), resp.rect.bottom(), Stroke::new(1.0, muted()));
+    }
+    resp
 }
 
 fn icon(ui: &mut egui::Ui, glyph: &str, active: bool, tip: &str) -> egui::Response {

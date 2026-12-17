@@ -211,7 +211,7 @@ impl App {
                         }
                         let liked = self.liked.contains(&track.id);
                         let like = if liked { "♥  Liked" } else { "♡  Like" };
-                        if ui.button(like).on_hover_text("Opens a SoundCloud window to (un)like it there").clicked() {
+                        if ui.button(like).on_hover_text("Opens it on SoundCloud to (un)like it there").clicked() {
                             action = Some((TrackAction::LikeOnSoundCloud, track.clone()));
                         }
                         if ui.button("Add to queue").clicked() {
