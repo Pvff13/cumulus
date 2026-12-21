@@ -113,6 +113,8 @@ pub struct RowCtx<'a> {
     pub current: Option<u64>,
     /// Rows of a local playlist (the menu offers "Remove from this playlist").
     pub local_list: bool,
+    /// Rows of one of Cumulus's own mixes: 👍 / 👎 to steer them.
+    pub ratings: Option<&'a crate::listens::Listens>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -142,6 +144,9 @@ pub enum TrackAction {
     RemoveFromLocal,
     /// Listen along: ask the host to queue it.
     AddToSession,
+    /// Cumulus's mixes: more / less songs like this one.
+    MoreLike,
+    LessLike,
 }
 
 /// Listen along: the host you're following takes song requests (shows
@@ -158,6 +163,15 @@ pub fn track_row(ui: &mut egui::Ui, cx: &RowCtx<'_>, track: &Track, note: Option
     let availability = track.availability();
     let liked = cx.liked.contains(&track.id);
     resp.context_menu(|ui| {
+        if cx.ratings.is_some() {
+            for (text, a) in [("👍  More like this", TrackAction::MoreLike), ("👎  Less like this", TrackAction::LessLike)] {
+                if ui.button(text).clicked() {
+                    action = Some(a);
+                    ui.close();
+                }
+            }
+            ui.separator();
+        }
         if let Some(a) = track_menu(ui, track, liked, cx.local_list) {
             action = Some(a);
         }
@@ -173,6 +187,11 @@ pub fn track_row(ui: &mut egui::Ui, cx: &RowCtx<'_>, track: &Track, note: Option
     ui.add_space(4.0);
     if (hovered || liked) && heart(ui, liked).clicked() {
         action = Some(TrackAction::LikeOnSoundCloud);
+    }
+    if let Some(l) = cx.ratings {
+        if let Some(a) = thumbs(ui, l.more.contains_key(&track.id), l.less.contains_key(&track.id), hovered) {
+            action = Some(a);
+        }
     }
     match availability {
         Availability::Blocked => tag(ui, "Not available"),
@@ -224,6 +243,35 @@ pub fn track_row(ui: &mut egui::Ui, cx: &RowCtx<'_>, track: &Track, note: Option
     // DRM-only tracks can't play here: "play" opens them on soundcloud.com.
     if availability == Availability::Drm && action == Some(TrackAction::Play) {
         action = Some(TrackAction::OpenOnSoundCloud);
+    }
+    action
+}
+
+/// 👍 / 👎 for a song of one of Cumulus's mixes: shown while hovering, or
+/// when set. Laid out right to left in rows, so 👎 comes first.
+pub fn thumbs(ui: &mut egui::Ui, more: bool, less: bool, visible: bool) -> Option<TrackAction> {
+    let mut action = None;
+    let right_to_left = ui.layout().prefer_right_to_left();
+    let mut buttons = [
+        ("👍", more, TrackAction::MoreLike, "More like this in Cumulus's mixes"),
+        ("👎", less, TrackAction::LessLike, "Less like this: takes it out of Cumulus's mixes"),
+    ];
+    if right_to_left {
+        buttons.reverse();
+    }
+    for (glyph, set, a, tip) in buttons {
+        if !visible && !set {
+            continue;
+        }
+        let color = if set { accent() } else { muted() };
+        let tip = if set { "Click to take it back" } else { tip };
+        let r = ui
+            .add(egui::Label::new(RichText::new(glyph).color(color).size(14.0)).selectable(false).sense(Sense::click()))
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text(tip);
+        if r.clicked() {
+            action = Some(a);
+        }
     }
     action
 }

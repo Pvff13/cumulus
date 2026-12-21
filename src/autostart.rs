@@ -8,7 +8,7 @@ pub const MINIMIZED_ARG: &str = "--minimized";
 const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 
 #[cfg(windows)]
-fn reg(args: &[&str]) -> bool {
+pub fn reg(args: &[&str]) -> bool {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     std::process::Command::new("reg")

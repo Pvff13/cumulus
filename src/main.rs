@@ -14,9 +14,12 @@ mod listens;
 mod log;
 #[cfg(target_os = "linux")]
 mod gtk_thread;
+mod instance;
 mod local;
+mod notify;
 mod obs;
 mod paths;
+mod releases;
 mod scrobble;
 mod secret_file;
 mod player;
@@ -81,6 +84,14 @@ fn main() {
         }
     }
 
+    if !instance::claim() {
+        // Already running: bring that one up (unless Windows started this
+        // one, which should stay out of the way).
+        if !autostart::started_minimized() && !instance::show_running() {
+            log::line("already running, but it didn't answer");
+        }
+        return;
+    }
     set_app_id();
     update::cleanup();
     let options = eframe::NativeOptions {
@@ -128,6 +139,10 @@ fn choose_display_backend(builder: &mut winit::event_loop::EventLoopBuilder<efra
     let _ = builder;
 }
 
+/// What Windows knows the app as (see `set_app_id`).
+#[cfg(windows)]
+pub const APP_ID: &str = "app.cumulus.player";
+
 /// Same AppUserModelID the installer gives the Start-menu shortcut, so Windows
 /// treats the window, shortcut, taskbar pin and media overlay as one app
 /// (with its name and icon) instead of "cumulus.exe".
@@ -138,7 +153,7 @@ fn set_app_id() {
         unsafe extern "system" {
             fn SetCurrentProcessExplicitAppUserModelID(app_id: *const u16) -> i32;
         }
-        let id: Vec<u16> = "app.cumulus.player".encode_utf16().chain(Some(0)).collect();
+        let id: Vec<u16> = APP_ID.encode_utf16().chain(Some(0)).collect();
         // SAFETY: `id` is a NUL-terminated UTF-16 string that outlives the call.
         unsafe {
             SetCurrentProcessExplicitAppUserModelID(id.as_ptr());

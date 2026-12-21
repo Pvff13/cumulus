@@ -55,6 +55,8 @@ tray-icon = "0.26.1"
 rfd = "0.15"
 # Checking Discord's pipe for incoming events without blocking.
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Pipes"] }
+# Notifications (new release alerts); same version cpal already uses.
+windows = { version = "0.62", features = ["UI_Notifications", "Data_Xml_Dom", "Foundation"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 eframe = { version = "0.37.0", default-features = false, features = ["glow", "default_fonts", "links", "clipboard", "x11", "wayland"] }
@@ -63,6 +65,8 @@ gtk = "0.18"
 # Tray icon via StatusNotifierItem (KDE / GNOME with AppIndicator): left
 # click shows/hides, right click opens the menu. AppIndicator can't do clicks.
 ksni = { version = "0.3.7", default-features = false, features = ["blocking", "async-io"] }
+# Notifications (new release alerts); same version ksni already uses.
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 
 [profile.release]
 opt-level = 3

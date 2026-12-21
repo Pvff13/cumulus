@@ -149,7 +149,8 @@ impl LikesSort {
 }
 
 pub enum Row {
-    Track { track: Arc<Track>, note: Option<String> },
+    /// `at`: when it was last played (History only, unix seconds).
+    Track { track: Arc<Track>, note: Option<String>, at: Option<u64> },
     Playlist { playlist: Arc<Playlist>, note: Option<String> },
     User(Arc<User>),
 }
@@ -199,9 +200,20 @@ pub struct Feed {
     pub generation: u32,
     /// The "search in this list" box.
     pub filter: String,
+    /// Extra rows a search may load beyond `SEARCH_ROWS` ("Search further").
+    pub search_extra: usize,
 }
 
+/// Searching an artist's list loads up to this many rows by itself (some
+/// artists have thousands of reposts); "Search further" loads as many again.
+pub const SEARCH_ROWS: usize = 1000;
+
 impl Feed {
+    /// A search of an artist's list has loaded as much as it may for now.
+    pub fn search_paused(&self) -> bool {
+        self.next.is_some() && self.rows.len() >= SEARCH_ROWS + self.search_extra
+    }
+
     /// True when the list is scrolled near its end and more can be loaded.
     pub fn wants_more(&self, visible_end: usize) -> bool {
         !self.loading && self.next.is_some() && visible_end + 15 >= self.rows.len()
@@ -259,7 +271,7 @@ fn parse_page(kind: FeedKind, body: &str) -> Result<RowPage, ApiError> {
     match kind {
         FeedKind::Search(SearchKind::Tracks) | FeedKind::Artist(_) | FeedKind::ArtistTop(_) | FeedKind::Discover(SearchKind::Tracks, 1..) => {
             let page: Page<Track> = client::parse(body)?;
-            let rows = page.collection.into_iter().map(|t| Row::Track { track: Arc::new(t), note: None }).collect();
+            let rows = page.collection.into_iter().map(|t| Row::Track { track: Arc::new(t), note: None, at: None }).collect();
             return Ok(RowPage { rows, next: page.next_href });
         }
         FeedKind::Search(SearchKind::People)
@@ -296,8 +308,10 @@ fn parse_page(kind: FeedKind, body: &str) -> Result<RowPage, ApiError> {
         let rows = page
             .collection
             .into_iter()
-            .filter_map(|l| l.track)
-            .map(|t| Row::Track { track: Arc::new(t), note: None })
+            .filter_map(|l| {
+                let at = l.played_at.filter(|_| kind == FeedKind::History).map(|ms| ms / 1000);
+                l.track.map(|t| Row::Track { track: Arc::new(t), note: None, at })
+            })
             .collect();
         return Ok(RowPage { rows, next: page.next_href });
     }
@@ -315,7 +329,7 @@ fn activity_row(kind: FeedKind, a: Activity) -> Option<Row> {
         _ => None,
     };
     if let Some(track) = a.track {
-        return Some(Row::Track { track: Arc::new(track), note });
+        return Some(Row::Track { track: Arc::new(track), note, at: None });
     }
     a.playlist.map(|p| Row::Playlist { playlist: Arc::new(p), note })
 }

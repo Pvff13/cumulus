@@ -248,8 +248,12 @@ they stay readable.
 
 - **Discover:** SoundCloud's trending chart, plus 24 genres to browse by
   tracks, albums, artists or playlists.
-- **History** (what you played) and **Following** (who you follow) in the
-  sidebar.
+- **History** (what you played, on SoundCloud and in Cumulus, newest first)
+  and **Following** (who you follow) in the sidebar. A song played in Cumulus
+  appears once you've heard half of it or four minutes.
+- **New release alerts:** a notification when someone you follow uploads a
+  track (not reposts), and a count next to Home. Checked every 30 minutes
+  while Cumulus runs; turn it off in Settings → System.
 - **Home** adds **Continue listening** (playlists, albums and mixes you
   played lately) and **Fresh drops** (new uploads from people you follow,
   past two weeks).
@@ -261,6 +265,9 @@ they stay readable.
   or add keywords in Settings. They're hidden everywhere, including autoplay.
 - **Search inside a list:** playlists, albums, mixes and your library pages
   have a **Search in…** box that filters by title or artist.
+- **Search an artist's page:** each tab (tracks, albums, playlists, reposts…)
+  has a search box, and the text stays when you switch tabs. It looks through
+  the first 1,000 entries; **Search further** continues from there.
 
 ## Made in Cumulus
 
@@ -276,6 +283,13 @@ and can forget it.
   last 3 / 7 / 30 days, with a few favourites mixed in and no songs shared
   between them. **On Repeat** (most played this month) and **Rediscover**
   (old favourites) appear once there's enough listening.
+- **Steer them:** hover a song in one of these mixes (or use the player bar
+  while listening to one) and click 👍 for more like it (adds similar songs
+  now, and future mixes lean towards it) or 👎 for less (takes it out; three
+  of those keep an artist out). Click again to undo, or clear them all in
+  Settings → **Your listening**.
+- **Save as playlist** on any mix's page keeps it as a playlist in Local
+  files, before it's replaced.
 - **Hints:** a song you've played 3 times and haven't liked gets a soft ♡
   with "3×" in the player bar; an artist you've played 8 times in two weeks
   and don't follow gets a small "+ follow". Clicking opens SoundCloud's page
@@ -353,6 +367,8 @@ WAV, AIFF, OGG Vorbis and ALAC.
   SoundCloud's page, and answer any check yourself.
 
 ## Desktop integration
+
+Only one Cumulus runs at a time: opening it again brings the running one up.
 
 - **Media keys and the Windows media overlay** (SMTC): play/pause, next,
   previous and seeking from the keyboard, the volume flyout or the lock

@@ -430,6 +430,9 @@ impl App {
         let mut like = None;
         let mut open_track = None;
         let mut hint = None;
+        // Playing one of Cumulus's own mixes: 👍 / 👎 steer it.
+        let own_mix = self.playing_list.filter(|id| super::mixes::own_mix_key(*id).is_some());
+        let mut rate = None;
         // The quiet "like it?" / "follow?" hints for what's playing.
         let (like_hint, follow_hint) = match item.track.as_deref().filter(|_| self.suggestions) {
             Some(t) => (
@@ -474,7 +477,15 @@ impl App {
                                 open_track = Some(t.clone());
                             }
                             ui.horizontal(|ui| {
-                                link_label(ui, &t.user.username, &t.user.permalink_url);
+                                // A long artist name mustn't push the rest out.
+                                let rest = 26.0
+                                    + if like_hint.is_some() { 26.0 } else { 0.0 }
+                                    + if follow_hint.is_some() { 56.0 } else { 0.0 }
+                                    + if own_mix.is_some() { 52.0 } else { 0.0 };
+                                ui.scope(|ui| {
+                                    ui.set_max_width((ui.available_width() - rest).max(40.0));
+                                    link_label(ui, &t.user.username, &t.user.permalink_url);
+                                });
                                 let heart = match like_hint {
                                     Some(n) => like_nudge(ui, n),
                                     None => rows::heart(ui, self.liked.contains(&t.id)),
@@ -488,6 +499,12 @@ impl App {
                                             hint = Some(Hint::QuietTrack(t.id));
                                         }
                                     });
+                                }
+                                if let Some(mix) = own_mix {
+                                    let l = &self.listens;
+                                    if let Some(a) = rows::thumbs(ui, l.more.contains_key(&t.id), l.less.contains_key(&t.id), true) {
+                                        rate = Some((t.clone(), a == rows::TrackAction::MoreLike, mix));
+                                    }
                                 }
                                 if let Some(n) = follow_hint {
                                     let f = follow_nudge(ui, &t.user.username, n);
@@ -608,6 +625,9 @@ impl App {
         }
         if let Some(track) = like {
             self.track_action(rows::TrackAction::LikeOnSoundCloud, track);
+        }
+        if let Some((track, more, mix)) = rate {
+            self.rate_song(&track, more, mix);
         }
         match hint {
             Some(Hint::QuietTrack(id)) => {

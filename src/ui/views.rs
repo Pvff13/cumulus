@@ -76,20 +76,38 @@ impl App {
             });
         });
         status_line(ui, feed.error.as_deref(), feed.from_cache && feed.loading);
-        // Your own lists get a "search in this list" box. (Not the stream,
-        // which never ends.)
-        let searchable = title.is_some() && kind != FeedKind::Stream;
+        // Your own lists and artists' lists get a "search in this list" box.
+        // (Not the stream, which never ends.)
+        let by_artist = kind.artist().is_some();
+        let searchable = by_artist || (title.is_some() && kind != FeedKind::Stream);
         if searchable && !feed.rows.is_empty() {
-            let hint = format!("Search in {}…", title.unwrap_or_default());
+            let hint = match kind {
+                FeedKind::Artist(_) => "Search their tracks…".to_string(),
+                FeedKind::ArtistTop(_) => "Search their popular tracks…".to_string(),
+                FeedKind::ArtistAlbums(_) => "Search their albums…".to_string(),
+                FeedKind::ArtistPlaylists(_) => "Search their playlists…".to_string(),
+                FeedKind::ArtistReposts(_) => "Search their reposts…".to_string(),
+                FeedKind::ArtistRelated(_) => "Search related artists…".to_string(),
+                _ => format!("Search in {}…", title.unwrap_or_default()),
+            };
             if let Some(f) = self.feeds.get_mut(&kind) {
                 ui.add_space(4.0);
                 filter_box(ui, &mut f.filter, &hint);
+                if by_artist && !f.filter.trim().is_empty() && f.search_paused() {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(format!("Searched the first {}.", f.rows.len())).small().color(muted()));
+                        if ui.small_button("Search further").clicked() {
+                            f.search_extra = f.rows.len();
+                        }
+                    });
+                }
             }
         }
         let feed = &self.feeds[&kind];
         let words = if searchable { super::library::filter_words(&feed.filter) } else { Vec::new() };
         // Searching needs the whole list: keep loading pages.
-        if !words.is_empty() && feed.next.is_some() && !feed.loading && feed.error.is_none() {
+        let paused = by_artist && feed.search_paused();
+        if !words.is_empty() && feed.next.is_some() && !feed.loading && feed.error.is_none() && !paused {
             self.load_feed(kind, false);
         }
         let feed = &self.feeds[&kind];
@@ -103,9 +121,9 @@ impl App {
                 ui.label(RichText::new(empty).color(muted()));
             }
         } else if shown.as_ref().is_some_and(Vec::is_empty) {
-            no_matches(ui, feed.loading || feed.next.is_some());
+            no_matches(ui, feed.loading || (feed.next.is_some() && !paused && feed.error.is_none()));
         } else {
-            let cx = RowCtx { art: &self.art, liked: &self.liked, current: self.queue.current_id(), local_list: false };
+            let cx = RowCtx { art: &self.art, liked: &self.liked, current: self.queue.current_id(), local_list: false, ratings: None };
             let mut open: Option<Arc<Playlist>> = None;
             let mut artist: Option<ArtistInfo> = None;
             let mut action: Option<(usize, TrackAction)> = None;
@@ -120,8 +138,9 @@ impl App {
                     for n in range.clone() {
                         let i = shown.as_ref().map_or(n, |s| s[n]);
                         match &feed.rows[i] {
-                            Row::Track { track, note } => {
-                                if let Some(a) = rows::track_row(ui, &cx, track, note.as_deref()) {
+                            Row::Track { track, note, at } => {
+                                let played = at.map(|t| crate::listens::ago(t, crate::listens::now()));
+                                if let Some(a) = rows::track_row(ui, &cx, track, note.as_deref().or(played.as_deref())) {
                                     action = Some((i, a));
                                 }
                             }
@@ -169,7 +188,7 @@ impl App {
                         let start = tracks.iter().filter(|(i, _)| *i < clicked).count();
                         let items = tracks
                             .into_iter()
-                            .map(|(_, t)| QueueItem { id: t.id, track: Some(t.clone()) })
+                            .map(|(_, t)| queue_item(t))
                             .collect();
                         self.play_list(items, start);
                     } else {
@@ -212,6 +231,9 @@ impl App {
         let current = self.queue.current_id();
         let Some(Page::Playlist(view)) = self.pages.last_mut() else { return };
         let p = view.playlist.clone();
+        let is_mix = p.id >= 1 << 63;
+        let own_mix = super::mixes::own_mix_key(p.id).is_some();
+        let mut save = false;
         ui.horizontal(|ui| {
             let _ = rows::artwork(ui, &art, p.artwork(), 120.0, "t300x300");
             ui.add_space(8.0);
@@ -224,6 +246,12 @@ impl App {
                 ui.label(RichText::new(format!("{} tracks", p.track_count)).color(muted()));
                 if !p.permalink_url.is_empty() {
                     ui.hyperlink_to("Open on SoundCloud ↗", &p.permalink_url);
+                }
+                if is_mix && !view.entries.is_empty() {
+                    save = ui
+                        .button("Save as playlist")
+                        .on_hover_text("Keeps these songs as a playlist in Local files, before the mix changes")
+                        .clicked();
                 }
             });
         });
@@ -249,7 +277,7 @@ impl App {
                 .collect()
         });
 
-        let cx = RowCtx { art: &art, liked: &self.liked, current, local_list: false };
+        let cx = RowCtx { art: &art, liked: &self.liked, current, local_list: false, ratings: own_mix.then_some(&self.listens) };
         let mut visible = 0..0;
         let mut action: Option<(usize, TrackAction)> = None;
         ui.spacing_mut().item_spacing.y = 2.0;
@@ -327,8 +355,13 @@ impl App {
                 self.play_list(items, start);
                 self.playing_list = Some(playlist_id);
             }
+            Some((TrackAction::MoreLike, track, ..)) => self.rate_song(&track, true, playlist_id),
+            Some((TrackAction::LessLike, track, ..)) => self.rate_song(&track, false, playlist_id),
             Some((a, track, _, _)) => self.track_action(a, track),
             None => {}
+        }
+        if save {
+            self.save_mix(playlist_id);
         }
     }
 
@@ -380,7 +413,13 @@ impl App {
                     super::ArtistTab::Related => "No related artists.",
                     _ => "No public tracks.",
                 };
+                // One search per artist: it stays when you switch tabs.
+                let text = self.artist_search.get(&artist.id).cloned().unwrap_or_default();
+                self.feeds.entry(kind).or_default().filter = text;
                 self.feed_ui(ui, kind, None, empty);
+                if let Some(f) = self.feeds.get(&kind) {
+                    self.artist_search.insert(artist.id, f.filter.clone());
+                }
             }
             None => self.artist_about(ui, artist.id),
         }
@@ -509,7 +548,9 @@ impl App {
             TrackAction::AddToLocal(i) => self.add_to_local_playlist(i, &track),
             TrackAction::RemoveFromLocal => self.remove_from_local_playlist(&track),
             TrackAction::AddToSession => self.request_song(&track),
-            TrackAction::Play => self.play_list(vec![QueueItem { id: track.id, track: Some(track) }], 0),
+            TrackAction::Play => self.play_list(vec![queue_item(&track)], 0),
+            // Only offered in Cumulus's mixes, which handle them themselves.
+            TrackAction::MoreLike | TrackAction::LessLike => {}
             TrackAction::LikeOnSoundCloud | TrackAction::AddToPlaylistOnSoundCloud => {
                 // SoundCloud puts likes and playlist edits behind a browser
                 // check, so you do them on soundcloud.com's own page, in a
@@ -525,7 +566,10 @@ impl App {
             }
             TrackAction::PlayNext | TrackAction::AddToQueue => {
                 let was_empty = self.queue.is_empty();
-                let item = QueueItem { id: track.id, track: Some(track) };
+                let item = queue_item(&track);
+                if item.track.is_none() {
+                    self.fetch_queue_tracks(vec![item.id]);
+                }
                 if action == TrackAction::PlayNext {
                     self.queue.play_next(item);
                     self.info(format!("Playing next: {title}"));
@@ -661,6 +705,12 @@ fn no_matches(ui: &mut egui::Ui, still_loading: bool) {
             ui.label(RichText::new("Nothing matches.").color(muted()));
         }
     });
+}
+
+/// A list entry as a queue entry. Ones that only have their details (from
+/// the listening log) are fetched in full by the queue.
+fn queue_item(t: &Arc<Track>) -> QueueItem {
+    QueueItem { id: t.id, track: (!t.is_stub()).then(|| t.clone()) }
 }
 
 fn capitalise(s: &str) -> String {

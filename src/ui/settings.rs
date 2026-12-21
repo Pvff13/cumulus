@@ -127,6 +127,22 @@ impl App {
 
     fn system_settings(&mut self, ui: &mut egui::Ui) {
         if ui
+            .checkbox(&mut self.release_alerts, "Notify me when someone I follow uploads a track")
+            .on_hover_text("Looks every 30 minutes while Cumulus is running (also in the tray). Reposts don't count. Click the notification to open the track.")
+            .changed()
+        {
+            let mut config = crate::config::Config::load();
+            config.release_alerts = self.release_alerts;
+            config.save();
+        }
+        if self.release_alerts && crate::notify::blocked() {
+            ui.label(
+                RichText::new("Notifications are turned off in Windows Settings → System → Notifications. New tracks still show as a number next to Home.")
+                    .small()
+                    .color(muted()),
+            );
+        }
+        if ui
             .checkbox(&mut self.soundcloud_in_browser, "Like, add to playlist and follow in my browser")
             .on_hover_text(
                 "SoundCloud only lets you like, add to playlists and follow on its website. When on, those open \
@@ -393,13 +409,26 @@ impl App {
         ui.horizontal(|ui| {
             ui.label(RichText::new(format!("{plays} listens of {songs} songs counted so far.")).color(muted()));
             if songs > 0 && ui.small_button("Forget it").on_hover_text("Clears your Cumulus listening history (and the mixes made from it)").clicked() {
-                self.listens = crate::listens::Listens::default();
+                // Not started off from SoundCloud's history again.
+                self.listens = crate::listens::Listens { imported: true, ..Default::default() };
                 self.listens.save();
+                self.merge_history();
                 let _ = std::fs::remove_file(crate::paths::data_dir().join("own-mixes.json"));
                 self.home.periodic.clear();
                 self.refresh_own_mixes();
             }
         });
+        let (more, less) = (self.listens.more.len(), self.listens.less.len());
+        if more + less > 0 {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("Steering your mixes: 👍 {more}   👎 {less}")).color(muted()));
+                if ui.small_button("Clear").on_hover_text("Forgets every \"more like this\" and \"less like this\"").clicked() {
+                    self.listens.more.clear();
+                    self.listens.less.clear();
+                    self.listens.save();
+                }
+            });
+        }
     }
 
     fn hiding_settings(&mut self, ui: &mut egui::Ui) {

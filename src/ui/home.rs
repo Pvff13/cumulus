@@ -121,19 +121,6 @@ fn fetch_continue(api: &Api) -> Result<Vec<HomeItem>, ApiError> {
         .collect())
 }
 
-/// Days since 1970-01-01 for an ISO date ("2026-10-21T08:30:54Z").
-fn days_from_iso(iso: &str) -> Option<i64> {
-    let mut p = iso.get(..10)?.split('-');
-    let (y, m, d): (i64, i64, i64) = (p.next()?.parse().ok()?, p.next()?.parse().ok()?, p.next()?.parse().ok()?);
-    // Howard Hinnant's days_from_civil.
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    Some(era * 146_097 + doe - 719_468)
-}
-
 /// "Fresh drops": tracks people you follow uploaded in the last two weeks.
 fn fetch_fresh(api: &Api) -> Result<Vec<Arc<Track>>, ApiError> {
     let page: ApiPage<crate::api::models::Activity> = api.get("/stream?limit=100")?;
@@ -146,7 +133,7 @@ fn fetch_fresh(api: &Api) -> Result<Vec<Arc<Track>>, ApiError> {
         .filter_map(|a| a.track)
         .filter(|t| {
             let date = t.created_at.as_deref().or(t.display_date.as_deref());
-            date.and_then(days_from_iso).is_some_and(|d| today - d <= 14)
+            date.and_then(crate::listens::day_of).is_some_and(|d| today - d <= 14)
         })
         .filter(|t| seen.insert(t.id))
         .take(20)
@@ -260,6 +247,8 @@ impl App {
             .filter(|(k, _)| !keys.contains(&k.as_str()))
             .flat_map(|(_, (_, ids))| ids.iter().copied())
             .collect();
+        let less: std::collections::HashSet<u64> = self.listens.less.keys().copied().collect();
+        let artists = self.listens.unwanted_artists();
         self.home.building = true;
         self.spawn(move |api, send| {
             let mut built = Vec::new();
@@ -273,6 +262,7 @@ impl App {
                             .map(|r| {
                                 r.into_iter()
                                     .filter(|t| t.availability() == crate::api::models::Availability::Playable)
+                                    .filter(|t| !less.contains(&t.id) && !artists.contains(&t.user.id))
                                     .map(|t| t.id)
                                     .collect()
                             })
@@ -315,10 +305,14 @@ impl App {
         for (key, period, ids) in built {
             self.home.periodic.insert(key, (period, ids));
         }
+        self.save_periodic();
+        self.refresh_own_mixes();
+    }
+
+    pub(super) fn save_periodic(&self) {
         if let Ok(text) = serde_json::to_string(&self.home.periodic) {
             let _ = std::fs::write(mixes_file(), text);
         }
-        self.refresh_own_mixes();
     }
 
     pub(super) fn load_home(&mut self) {
@@ -389,6 +383,7 @@ impl App {
         if !self.home.started {
             self.load_home();
         }
+        self.unseen_releases = 0; // they're in Fresh drops, right here
         let mut refresh = false;
         let mut menu = super::overlay_ui::MenuResult::default();
         ui.horizontal(|ui| {
@@ -505,6 +500,27 @@ impl App {
                 // SAFETY: only the UI thread reads this dev-only flag.
                 unsafe { std::env::remove_var("CUMULUS_DEV_OPEN") };
                 action = Some(HomeAction::OpenMix(m));
+            }
+        }
+        // Debug builds: CUMULUS_DEV_MIX=<key>[:more|less|save] opens one of
+        // Cumulus's own mixes and does that to its first song, for tests.
+        #[cfg(debug_assertions)]
+        if let Ok(v) = std::env::var("CUMULUS_DEV_MIX") {
+            let (key, what) = v.split_once(':').unwrap_or((&v, ""));
+            if let Some(m) = self.home.own.iter().find(|m| m.urn == format!("cumulus:mix:{key}")).cloned() {
+                // SAFETY: only the UI thread reads this dev-only flag.
+                unsafe { std::env::remove_var("CUMULUS_DEV_MIX") };
+                let (id, first) = (m.local_id(), m.track_ids()[0]);
+                self.push_page(Page::Playlist(PlaylistView::from_ids(Arc::new(m.as_playlist()), m.track_ids())));
+                let stub = format!(r#"{{"id":{first},"title":"first song","user":{{}}}}"#);
+                if let Ok(t) = serde_json::from_str::<Track>(&stub) {
+                    match what {
+                        "more" | "less" => self.rate_song(&Arc::new(t), what == "more", id),
+                        "save" => self.save_mix(id),
+                        _ => {}
+                    }
+                }
+                return;
             }
         }
         match action {

@@ -252,7 +252,7 @@ impl App {
                 }
             }
 
-            let cx = RowCtx { art: &self.art, liked: &self.liked, current: self.queue.current_id(), local_list: false };
+            let cx = RowCtx { art: &self.art, liked: &self.liked, current: self.queue.current_id(), local_list: false, ratings: None };
 
             ui.add_space(16.0);
             heading(ui, "Related tracks", &related);

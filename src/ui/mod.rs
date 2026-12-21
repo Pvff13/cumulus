@@ -1,6 +1,8 @@
+mod alerts;
 mod desktop;
 mod fonts;
 mod hide;
+mod history;
 pub use hide::BlockedArtist;
 pub use theme::CustomTheme;
 mod anon;
@@ -11,6 +13,7 @@ mod library;
 mod listen_along;
 mod local_page;
 mod looks;
+mod mixes;
 mod overlay_ui;
 mod player_bar;
 mod queue;
@@ -85,6 +88,16 @@ enum Msg {
     Followed(Result<HashSet<u64>, ApiError>),
     /// Your SoundCloud play history, to start the listening log off.
     ImportListens(Vec<(Track, u64)>),
+    /// Length and link of songs in the listening log that had none yet.
+    ListenDetails(Vec<Track>),
+    /// Songs similar to `after`, for the mix `key` ("more like this").
+    MoreLike { key: &'static str, after: u64, ids: Vec<u64> },
+    /// A mix's songs, ready to keep as a local playlist.
+    MixSaved { title: String, result: Result<Vec<Arc<Track>>, String> },
+    /// Uploads by people you follow since the last check.
+    NewReleases(Vec<Track>),
+    /// The notification about them was clicked (the track, if just one).
+    ReleaseClicked(Option<Box<Track>>),
     /// Cumulus's Daily / Weekly / Monthly mixes: (key, period, track ids).
     OwnMixes(Vec<(String, u64, Vec<u64>)>),
     Desktop(DesktopEvent),
@@ -325,6 +338,13 @@ pub struct App {
     followed: HashSet<u64>,
     /// What you've listened to in Cumulus (this computer only).
     listens: crate::listens::Listens,
+    /// Missing song details in the log were asked for already.
+    listens_completed: bool,
+    /// Notify about new uploads by people you follow.
+    release_alerts: bool,
+    last_release_check: Option<Instant>,
+    /// Uploads since Home was last open (the number next to it).
+    unseen_releases: usize,
     /// Show the like / follow hints.
     suggestions: bool,
     /// Open soundcloud.com pages in your browser instead of a Cumulus window.
@@ -392,6 +412,8 @@ pub struct App {
     hide_rules: hide::Hidden,
     /// Artist pages: which tab is open, and the profile + links once loaded.
     artist_tabs: HashMap<u64, ArtistTab>,
+    /// What's typed in an artist page's search box, shared by its tabs.
+    artist_search: HashMap<u64, String>,
     artist_details: HashMap<u64, Result<(User, Vec<crate::api::models::WebProfile>), String>>,
     /// Discover page: what to list and which genre.
     discover_kind: crate::api::SearchKind,
@@ -568,6 +590,10 @@ impl App {
             liked: HashSet::new(),
             followed: HashSet::new(),
             listens: crate::listens::Listens::load(),
+            listens_completed: false,
+            release_alerts: config.release_alerts,
+            last_release_check: None,
+            unseen_releases: 0,
             suggestions: config.suggestions,
             soundcloud_in_browser: config.soundcloud_in_browser,
             recheck_on_focus: None,
@@ -644,6 +670,7 @@ impl App {
             stuck_check: None,
             start_with_windows: crate::autostart::enabled(),
             artist_tabs: HashMap::new(),
+            artist_search: HashMap::new(),
             artist_details: HashMap::new(),
             discover_kind: crate::api::SearchKind::Tracks,
             discover_genre: 0,
@@ -674,6 +701,12 @@ impl App {
         #[cfg(debug_assertions)]
         app.apply_dev_env();
         app.check_session();
+        // Opening Cumulus again brings this window up instead.
+        let (tx, ctx) = (app.tx.clone(), app.ctx.clone());
+        crate::instance::listen(move || {
+            let _ = tx.send(Msg::Desktop(DesktopEvent::ShowWindow));
+            ctx.request_repaint();
+        });
         app.apply_looks();
         app.start_global_hotkeys();
         app.restart_scrobbler();
@@ -1064,8 +1097,23 @@ impl App {
                             self.load_feed(FeedKind::Likes, false);
                         }
                     }
+                    if kind == FeedKind::History {
+                        self.merge_history();
+                        self.complete_listens();
+                    }
                 }
             }
+            Msg::ListenDetails(tracks) => {
+                for t in &tracks {
+                    self.listens.describe(t);
+                }
+                self.listens.save();
+                self.merge_history();
+            }
+            Msg::MoreLike { key, after, ids } => self.more_like_found(key, after, ids),
+            Msg::MixSaved { title, result } => self.mix_saved(title, result),
+            Msg::NewReleases(tracks) => self.new_releases(tracks),
+            Msg::ReleaseClicked(track) => self.release_clicked(track),
             Msg::TrackPage { id, part } => self.apply_track_page(id, part),
             Msg::Resolved(result) => match result {
                 Ok(crate::api::Resolved::Track(t)) => {
@@ -1283,12 +1331,15 @@ impl App {
     fn install_update(&mut self) {
         let Some(ready) = self.update_ready.clone() else { return };
         self.save_session(true);
+        // The new version starts before this one has quite gone.
+        crate::instance::release();
         match crate::update::apply(&ready.exe) {
             Ok(()) => {
                 self.quitting = true;
                 self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             Err(e) => {
+                crate::instance::claim();
                 self.update_ready = None;
                 self.error(format!("Update failed: {e}"));
             }
@@ -1704,6 +1755,7 @@ impl App {
             if track.local_path.is_none() {
                 self.listens.add(&track, crate::listens::now());
                 self.listens.save();
+                self.merge_history();
             }
         }
     }
@@ -1964,7 +2016,11 @@ impl App {
                 ui.add_space(12.0);
                 for nav in self.nav_order.clone() {
                     let selected = self.nav == nav && self.pages.is_empty();
-                    let text = RichText::new(nav.label()).size(15.0);
+                    let text = match nav {
+                        Nav::Home if self.unseen_releases > 0 => format!("Home  ({} new)", self.unseen_releases),
+                        _ => nav.label().to_string(),
+                    };
+                    let text = RichText::new(text).size(15.0);
                     if ui.add_sized([176.0, 27.0], egui::Button::selectable(selected, text)).clicked() {
                         self.nav = nav;
                         self.clear_pages();
@@ -2085,6 +2141,7 @@ impl eframe::App for App {
         self.update_discord();
         self.save_session(false);
         self.check_for_update();
+        self.check_releases(ctx);
         let current = self.queue.current().and_then(|i| i.track.clone());
         let now = self.player.now();
         let playing = !self.player.is_paused() && now.is_some();
@@ -2157,7 +2214,8 @@ impl eframe::App for App {
         if matches!(self.screen, Screen::Taken) {
             self.screen = screen;
         }
-        // Debug builds: CUMULUS_DEV_ARTIST=<id>:<name> opens an artist page once.
+        // Debug builds: CUMULUS_DEV_ARTIST=<id>:<name>[:<tab 0-6>:<search>]
+        // opens an artist page once.
         #[cfg(debug_assertions)]
         if let Some((id, name)) = std::env::var("CUMULUS_DEV_ARTIST").ok().and_then(|s| {
             let (id, name) = s.split_once(':')?;
@@ -2166,6 +2224,12 @@ impl eframe::App for App {
             if matches!(self.screen, Screen::SignedIn(_)) {
                 // SAFETY: only the UI thread reads this dev-only variable.
                 unsafe { std::env::remove_var("CUMULUS_DEV_ARTIST") };
+                let mut parts = name.splitn(3, ':').map(str::to_string);
+                let name = parts.next().unwrap_or_default();
+                if let Some(tab) = parts.next().and_then(|t| t.parse::<usize>().ok()).and_then(|t| ArtistTab::ALL.get(t).copied()) {
+                    self.artist_tabs.insert(id, tab);
+                }
+                self.artist_search.insert(id, parts.next().unwrap_or_default());
                 let url = format!("https://soundcloud.com/{name}");
                 self.open_artist(ArtistInfo { id, username: name, permalink_url: url, avatar_url: None });
             }

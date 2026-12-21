@@ -250,7 +250,7 @@ impl App {
             })
             .collect();
 
-        let cx = RowCtx { art: &self.art, liked: &self.liked, current: self.queue.current_id(), local_list: self.local_tab.is_some() };
+        let cx = RowCtx { art: &self.art, liked: &self.liked, current: self.queue.current_id(), local_list: self.local_tab.is_some(), ratings: None };
         let mut action: Option<(usize, TrackAction)> = None;
         ui.spacing_mut().item_spacing.y = 2.0;
         egui::ScrollArea::vertical().id_salt(("local", self.local_tab)).auto_shrink(false).show_rows(

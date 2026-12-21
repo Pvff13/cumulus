@@ -152,6 +152,12 @@ impl Track {
         Some(Download::Link { url, label })
     }
 
+    /// Only the details for showing it in a list (from the listening log):
+    /// the rest has to be fetched before it can play.
+    pub fn is_stub(&self) -> bool {
+        self.media.is_none() && self.local_path.is_none()
+    }
+
     /// Every full stream is encrypted (label/distributor content).
     fn drm_only(&self) -> bool {
         let Some(media) = &self.media else { return false };
@@ -225,10 +231,13 @@ pub enum PlaylistEntry {
     Stub { id: u64 },
 }
 
-/// One entry of the like list.
+/// One entry of the like list or the play history.
 #[derive(Debug, Clone, Deserialize)]
 pub struct TrackLike {
     pub track: Option<Track>,
+    /// Play history only: when (unix milliseconds).
+    #[serde(default)]
+    pub played_at: Option<u64>,
 }
 
 /// Stream, reposts and library entries share this shape.
@@ -319,11 +328,7 @@ impl SystemPlaylist {
     /// Mixes have no numeric id; derive a stable one from the URN so a mix
     /// can be shown with the playlist view.
     pub fn local_id(&self) -> u64 {
-        let mut h: u64 = 0xcbf29ce484222325;
-        for b in self.urn.bytes() {
-            h = (h ^ u64::from(b)).wrapping_mul(0x100000001b3);
-        }
-        h | 1 << 63 // never collides with real (small) playlist ids
+        mix_id(&self.urn)
     }
 
     /// As a playlist header (title, artwork, link back to SoundCloud).
@@ -346,6 +351,15 @@ impl SystemPlaylist {
             tracks: Vec::new(),
         }
     }
+}
+
+/// A mix's `local_id`, from its URN.
+pub fn mix_id(urn: &str) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in urn.bytes() {
+        h = (h ^ u64::from(b)).wrapping_mul(0x100000001b3);
+    }
+    h | 1 << 63 // never collides with real (small) playlist ids
 }
 
 /// Rewrites a SoundCloud artwork/avatar URL to a given size variant,

@@ -15,9 +15,8 @@ use crate::api::models::{Track, sized_art};
 pub enum DesktopEvent {
     Media(MediaControlEvent),
     ToggleWindow,
-    /// Bring the window back (Linux tray click; never hides, so a
-    /// double-click doesn't open and close it again).
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    /// Bring the window back (Cumulus opened again, or a Linux tray click;
+    /// never hides, so a double-click doesn't open and close it again).
     ShowWindow,
     PlayPause,
     Next,
