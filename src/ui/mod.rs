@@ -25,6 +25,7 @@ mod theme;
 mod track_page;
 mod views;
 mod visualizer;
+mod whats_new;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -345,6 +346,8 @@ pub struct App {
     last_release_check: Option<Instant>,
     /// Uploads since Home was last open (the number next to it).
     unseen_releases: usize,
+    whats_new_open: bool,
+    whats_new_seen: Option<String>,
     /// Show the like / follow hints.
     suggestions: bool,
     /// Open soundcloud.com pages in your browser instead of a Cumulus window.
@@ -594,6 +597,8 @@ impl App {
             release_alerts: config.release_alerts,
             last_release_check: None,
             unseen_releases: 0,
+            whats_new_open: cfg!(debug_assertions) && std::env::var_os("CUMULUS_DEV_WHATS_NEW").is_some(),
+            whats_new_seen: config.whats_new_seen.clone(),
             suggestions: config.suggestions,
             soundcloud_in_browser: config.soundcloud_in_browser,
             recheck_on_focus: None,
@@ -2014,18 +2019,6 @@ impl App {
             .show(ui, |ui| {
                 ui.label(RichText::new("Cumulus").heading().color(accent()));
                 ui.add_space(12.0);
-                for nav in self.nav_order.clone() {
-                    let selected = self.nav == nav && self.pages.is_empty();
-                    let text = match nav {
-                        Nav::Home if self.unseen_releases > 0 => format!("Home  ({} new)", self.unseen_releases),
-                        _ => nav.label().to_string(),
-                    };
-                    let text = RichText::new(text).size(15.0);
-                    if ui.add_sized([176.0, 27.0], egui::Button::selectable(selected, text)).clicked() {
-                        self.nav = nav;
-                        self.clear_pages();
-                    }
-                }
                 ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
                     ui.label(
                         RichText::new("Unofficial app, not affiliated with SoundCloud.")
@@ -2034,7 +2027,7 @@ impl App {
                     );
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
-                        ui.label(RichText::new(format!("Cumulus {}", crate::update::current_version())).small().color(muted()));
+                        ui.label(RichText::new(format!("v{}", crate::update::current_version())).small().color(muted()));
                         if self.update_ready.is_none() {
                             ui.label(RichText::new("·").small().color(muted()));
                             if self.checking_update {
@@ -2062,7 +2055,11 @@ impl App {
                         }
                     }
                     ui.add_space(4.0);
-                    self.hints_button(ui);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        self.hints_button(ui);
+                        self.whats_new_button(ui);
+                    });
                     self.crossfade_menu(ui);
                     if let Some((base, accent)) = theme::appearance_menu(ui) {
                         theme::set(ui.ctx(), base, accent);
@@ -2077,6 +2074,25 @@ impl App {
                         if ui.small_button("Sign out").clicked() {
                             self.sign_out(None);
                         }
+                    });
+                    // The sections get what's left, scrolling if that's too
+                    // little (small window, or the update button showing).
+                    ui.add_space(6.0);
+                    ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                        egui::ScrollArea::vertical().id_salt("sections").show(ui, |ui| {
+                            for nav in self.nav_order.clone() {
+                                let selected = self.nav == nav && self.pages.is_empty();
+                                let text = match nav {
+                                    Nav::Home if self.unseen_releases > 0 => format!("Home  ({} new)", self.unseen_releases),
+                                    _ => nav.label().to_string(),
+                                };
+                                let text = RichText::new(text).size(15.0);
+                                if ui.add_sized([176.0, 27.0], egui::Button::selectable(selected, text)).clicked() {
+                                    self.nav = nav;
+                                    self.clear_pages();
+                                }
+                            }
+                        });
                     });
                 });
             });
@@ -2174,6 +2190,7 @@ impl eframe::App for App {
             self.shortcuts(&ctx);
             self.handle_dropped_files(&ctx);
             self.drop_hint(&ctx);
+            self.whats_new_window(&ctx);
         }
         // While playing, refresh the progress bar a few times a second.
         if !self.player.is_paused() {

@@ -208,7 +208,7 @@ fn latest_release_url() -> Option<String> {
 }
 
 /// "v0.10.2" -> (0, 10, 2); anything unparsable counts as 0.
-fn parse_version(v: &str) -> (u64, u64, u64) {
+pub fn parse_version(v: &str) -> (u64, u64, u64) {
     let mut parts = v.trim().trim_start_matches('v').split('.').map(|p| {
         p.chars().take_while(char::is_ascii_digit).collect::<String>().parse().unwrap_or(0)
     });

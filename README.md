@@ -500,6 +500,9 @@ Tests: `cargo test` (offline) and `cargo test -- --ignored` (hits SoundCloud).
 
 ### Making a release
 
+Add the version to `CHANGELOG.md` first: it's what **★ New** in the sidebar
+shows, and a test fails while the current version is missing from it.
+
 1. Bump `version` in `Cargo.toml`, then commit.
 2. Build the public installer (see above). That produces
    `target/public/release/cumulus.exe` and `dist/cumulus_<ver>_x64-setup.exe`.
